@@ -5,6 +5,10 @@ import { resolve, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parameters } from "./public/parameters.mjs";
 import { maxPhotoBytes } from "./public/photo-upload.mjs";
+import { emptyProfile, validateProfile } from "./pond-profile.mjs";
+import { createHomeAssistantClient, pondReadings } from "./home-assistant.mjs";
+
+const homeAssistant = createHomeAssistantClient();
 
 const directory = resolve(process.env.DATA_DIR || ".pond-data");
 mkdirSync(directory, { recursive: true });
@@ -23,7 +27,31 @@ db.exec(`
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, occurred TEXT NOT NULL,
     payload TEXT NOT NULL, image TEXT, created TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS pond_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL,
+    revision INTEGER NOT NULL, updated TEXT NOT NULL
+  );
 `);
+
+const profileById = db.prepare("SELECT payload, revision, updated FROM pond_profile WHERE id = 1");
+function getProfile() {
+  const stored = profileById.get();
+  return stored ? { profile: JSON.parse(stored.payload), revision: stored.revision, updatedAt: stored.updated }
+    : { profile: emptyProfile(), revision: 0, updatedAt: null };
+}
+
+function saveProfile(data) {
+  const previous = getProfile();
+  if (!Number.isSafeInteger(data.revision) || data.revision < 0) invalid("Reload the pond profile before saving.");
+  if (data.revision !== previous.revision) throw new RequestError(409, "The profile changed on another device. Reload the page before saving your changes.");
+  const profile = validateProfile(data.profile);
+  const revision = previous.revision + 1;
+  const updatedAt = new Date().toISOString();
+  db.prepare(`INSERT INTO pond_profile (id, payload, revision, updated) VALUES (1, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, revision=excluded.revision, updated=excluded.updated`)
+    .run(JSON.stringify(profile), revision, updatedAt);
+  return { profile, revision, updatedAt };
+}
 
 const entries = db.prepare("SELECT id, kind, occurred, payload, image IS NOT NULL AS hasImage FROM entries ORDER BY occurred DESC, created DESC, id DESC");
 const products = db.prepare("SELECT id, name, description, image IS NOT NULL AS hasImage FROM products ORDER BY name COLLATE NOCASE, id");
@@ -40,6 +68,8 @@ const assets = new Map([
   ["/echarts.mjs", ["../node_modules/echarts/dist/echarts.esm.min.mjs", "text/javascript; charset=utf-8"]],
   ["/entry-dates.mjs", ["entry-dates.mjs", "text/javascript; charset=utf-8"]],
   ["/photo-upload.mjs", ["photo-upload.mjs", "text/javascript; charset=utf-8"]],
+  ["/profile-view.mjs", ["profile-view.mjs", "text/javascript; charset=utf-8"]],
+  ["/pond-readings.mjs", ["pond-readings.mjs", "text/javascript; charset=utf-8"]],
   ["/parameters.mjs", ["parameters.mjs", "text/javascript; charset=utf-8"]]
 ]);
 
@@ -204,6 +234,24 @@ const server = createServer(async (request, response) => {
       });
       return;
     }
+    if (url.pathname === "/api/pond-profile") {
+      if (method === "GET") json(response, 200, getProfile());
+      else if (method === "PUT") json(response, 200, saveProfile(await body(request)));
+      else throw new RequestError(405, "Method not allowed.");
+      return;
+    }
+    if (url.pathname === "/api/home-assistant/entities") {
+      if (method !== "GET") throw new RequestError(405, "Method not allowed.");
+      json(response, 200, await homeAssistant.entities());
+      return;
+    }
+    if (url.pathname === "/api/pond-profile/context") {
+      if (method !== "GET") throw new RequestError(405, "Method not allowed.");
+      const saved = getProfile();
+      const source = await homeAssistant.entities();
+      json(response, 200, { ...saved, observedAt: source.observedAt, homeAssistant: { available: source.available, error: source.error }, readings: pondReadings(saved.profile, source) });
+      return;
+    }
     const route = /^\/api\/(entries|products)(?:\/([a-f0-9-]{36})(\/image)?)?$/.exec(url.pathname);
     if (!route) throw new RequestError(404, "Page not found.");
     const [, collection, id, attachment] = route;
@@ -230,7 +278,7 @@ const server = createServer(async (request, response) => {
     }
     throw new RequestError(405, "Method not allowed.");
   } catch (error) {
-    if (!(error instanceof RequestError)) console.error(error);
+    if (!error.status) console.error(error);
     if (!response.headersSent) json(response, error.status || 500, { error: error.status ? error.message : "Could not complete the request." });
     else response.destroy();
   }

@@ -2,6 +2,7 @@ import { parameters } from "./parameters.mjs";
 import { mountWaterChart, seriesColors } from "./charts.mjs";
 import { dateInput, parseEntryDate } from "./entry-dates.mjs";
 import { maxPhotoBytes, preparePhoto } from "./photo-upload.mjs";
+import { mountPondProfile } from "./profile-view.mjs";
 
 const content = document.querySelector("#content");
 const error = document.querySelector("#error");
@@ -16,7 +17,8 @@ const views = {
   journal: ["Pond journal", "Pond activity", "Water tests, treatments, events, and photos"],
   photos: ["Pond journal", "Pond photos", "Photos and observations from the pond"],
   trends: ["Water quality", "Water trends", "Choose the parameters you want to track"],
-  products: ["Pond care", "Product library", "Products you can select when logging a treatment"]
+  products: ["Pond care", "Product library", "Products you can select when logging a treatment"],
+  profile: ["Pond settings", "Pond profile", "Your pond, fish, equipment, and Home Assistant readings"]
 };
 const state = {
   view: "journal", filter: "all", entries: [], products: [], enabled: new Set(Object.keys(parameters)), loaded: false
@@ -104,6 +106,7 @@ function renderProducts() {
 }
 
 let waterChart;
+let profilePage;
 let trendBounds;
 let trendWindow;
 
@@ -216,6 +219,8 @@ function renderTrends() {
 }
 
 function render(animate = false) {
+  profilePage?.dispose();
+  profilePage = undefined;
   waterChart?.dispose();
   waterChart = undefined;
   const [label, heading, subtitle] = views[state.view];
@@ -227,7 +232,8 @@ function render(animate = false) {
     else button.removeAttribute("aria-current");
   });
   if (!state.loaded) return;
-  if (state.view === "products") renderProducts();
+  if (state.view === "profile") profilePage = mountPondProfile(content, { api, formatDate, onSaved: message => { notice.textContent = message; } });
+  else if (state.view === "products") renderProducts();
   else if (state.view === "trends") renderTrends();
   else renderJournal(state.view === "photos");
   if (animate) (content.querySelector(".tiles") ?? content.lastElementChild)?.classList.add("enter");
@@ -472,6 +478,7 @@ document.addEventListener("click", event => {
     return;
   }
   if (view && view !== state.view) {
+    if (profilePage && !profilePage.canLeave()) return;
     state.view = view;
     render(true);
   } else if (filter && filter !== state.filter) {
@@ -485,7 +492,7 @@ document.addEventListener("click", event => {
   switch (action) {
     case "take-photo": button.closest(".photo-attachment").querySelector("[data-camera]").click(); break;
     case "retry": void refresh(); break;
-    case "add": entryForm(); break;
+    case "add": if (!profilePage || profilePage.canLeave()) entryForm(); break;
     case "entry": if (entry) showEntry(entry); break;
     case "edit-entry": if (entry) entryForm(entry); break;
     case "delete-entry": if (entry) confirmRemove("entries", id); break;

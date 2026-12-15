@@ -25,7 +25,34 @@ function publicEntity(entity) {
 }
 
 export function createHomeAssistantClient({ token = process.env.SUPERVISOR_TOKEN, fetch: fetchApi = globalThis.fetch } = {}) {
+  async function call(path, data) {
+    if (!token) throw new Error("Home Assistant is unavailable.");
+    const response = await fetchApi(`http://supervisor/core/api/${path}`, {
+      method: data === undefined ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(45000),
+      headers: { Authorization: `Bearer ${token}`, ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) })
+    });
+    if (!response.ok) throw new Error(`Home Assistant request failed (HTTP ${response.status}).`);
+    return response.json();
+  }
   return {
+    async analysisBridge(data) {
+      const result = await call("services/script/pond_diary_openai_bridge?return_response", data);
+      const reply = result.service_response;
+      if (!reply || !Number.isInteger(reply.status)) throw new Error("Install the Pond Diary analysis package in Home Assistant.");
+      return reply;
+    },
+    async timeZone() {
+      try {
+        const zone = (await call("config")).time_zone;
+        new Intl.DateTimeFormat("pl-PL", { timeZone: zone }).format();
+        return zone || "UTC";
+      } catch { return "UTC"; }
+    },
+    async notify(action, data) {
+      if (!/^notify\.[a-z0-9_]+$/.test(action)) throw new Error("Invalid notification action.");
+      await call(`services/notify/${action.split(".")[1]}`, data);
+    },
     async entities() {
       const observedAt = new Date().toISOString();
       if (!token) return { available: false, observedAt, entities: [], error: "Entity readings are available when Pond Diary runs in Home Assistant." };

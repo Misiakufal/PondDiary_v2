@@ -3,6 +3,8 @@ import { mountWaterChart, seriesColors } from "./charts.mjs";
 import { dateInput, parseEntryDate } from "./entry-dates.mjs";
 import { maxPhotoBytes, preparePhoto } from "./photo-upload.mjs";
 import { mountPondProfile } from "./profile-view.mjs";
+import { contextMarkup, mountAnalysisStatus } from "./analysis-view.mjs";
+import { watchEntryLinks } from "./entry-links.mjs";
 
 const content = document.querySelector("#content");
 const error = document.querySelector("#error");
@@ -23,6 +25,7 @@ const views = {
 const state = {
   view: "journal", filter: "all", entries: [], products: [], enabled: new Set(Object.keys(parameters)), loaded: false
 };
+let requestedEntryId;
 const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[character]);
@@ -51,6 +54,11 @@ async function refresh() {
     Object.assign(state, journal, { loaded: true });
     error.hidden = true;
     render();
+    if (requestedEntryId) {
+      const id = requestedEntryId;
+      requestedEntryId = undefined;
+      await openEntryById(id, false);
+    }
     return true;
   } catch {
     error.textContent = "Could not load the journal.";
@@ -259,10 +267,34 @@ function showEntry(entry) {
     ${reading ? `<p class="reading">${reading.label} · ${entry.value}${reading.unit ? ` ${reading.unit}` : ""}</p>` : ""}
     ${entry.dose ? `<p>Dose: ${escape(entry.dose)}</p>` : ""}
     ${entry.hasImage ? `<img class="detail-image" src="${imageUrl("entries", id)}" alt="${kind === "photo" ? escape(entry.title) : "Entry attachment"}">` : ""}
-    ${notes ? `<p>${escape(notes)}</p>` : ""}
+    ${notes ? `<p${entry.analysis ? ' lang="pl"' : ""}>${escape(notes)}</p>` : ""}
     ${entry.tags?.length ? `<p>${tagList(entry.tags)}</p>` : ""}
+    ${entry.analysis ? `<p class="help">Analiza wygenerowana przez OpenAI · ${escape(entry.analysis.model)} · ${formatDate(entry.analysis.generatedAt)}</p>
+      <details class="analysis-details"><summary>Dane wykorzystane do analizy</summary><div data-analysis-context></div></details>` : ""}
     <div class="actions"><button type="button" data-action="edit-entry" data-id="${id}">Edit entry</button>
       <button type="button" class="danger" data-action="delete-entry" data-id="${id}">Remove entry</button></div></div>`);
+  if (entry.analysis) {
+    const details = entryDialog.querySelector(".analysis-details");
+    details.addEventListener("toggle", async () => {
+      if (!details.open || details.dataset.loaded) return;
+      details.dataset.loaded = "true";
+      const holder = details.querySelector("[data-analysis-context]");
+      holder.textContent = "Ładowanie danych…";
+      try { holder.innerHTML = contextMarkup(await api(`analysis/reports/${id}/context`), formatDate); }
+      catch { holder.textContent = "Nie udało się wczytać danych. Zamknij i otwórz tę sekcję, aby spróbować ponownie."; delete details.dataset.loaded; }
+    });
+  }
+}
+
+async function openEntryById(id, reload = true) {
+  if (!state.loaded) { requestedEntryId = id; return; }
+  let entry = state.entries.find(item => item.id === id);
+  if (!entry && reload) {
+    try { Object.assign(state, await api("journal")); entry = state.entries.find(item => item.id === id); }
+    catch { notice.textContent = "Could not load this entry. Please try again."; return; }
+  }
+  if (entry) showEntry(entry);
+  else notice.textContent = "This entry is no longer available.";
 }
 
 function attachmentField(hasImage, required = false, allowRemove = true) {
@@ -297,7 +329,7 @@ function entryFields(form, entry = {}) {
       <label>Dose<input name="dose" maxlength="120" placeholder="e.g. 25 mL" value="${escape(entry.dose)}"></label>`;
   } else {
     fields.innerHTML = `<label>Title<input name="title" maxlength="120" required value="${escape(entry.title)}"></label>
-      <label>Description<textarea name="description" rows="3" maxlength="2000">${escape(entry.description)}</textarea></label>
+      <label>Description<textarea name="description" rows="3" maxlength="${kind === "event" ? 40000 : 2000}">${escape(entry.description)}</textarea></label>
       <label>Hashtags<input name="tags" maxlength="660" placeholder="#lilies #spring" value="${escape(entry.tags?.map(tag => `#${tag}`).join(" "))}"></label>`;
   }
   if (kind === "test" || kind === "treatment") {
@@ -551,4 +583,12 @@ function drawWaves(canvas) {
 }
 
 drawWaves(document.querySelector(".waves"));
+const entryLinks = watchEntryLinks(id => { void openEntryById(id); });
+entryDialog.addEventListener("close", () => { entryLinks.clear(); });
+mountAnalysisStatus(document.querySelector("#analysis-status"), {
+  api, formatDate, onOpen: id => { void openEntryById(id); },
+  onReport: id => {
+    if (state.loaded && !state.entries.some(entry => entry.id === id) && state.view !== "profile" && !entryDialog.open && !productDialog.open && !confirmDialog.open) void refresh();
+  }
+});
 void refresh();

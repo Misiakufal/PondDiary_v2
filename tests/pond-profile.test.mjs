@@ -218,7 +218,7 @@ test("profile and HA entity APIs remain behind Ingress; reminder endpoint stays 
     const token = "test-reminder-token-at-least-thirty-two-characters";
     await writeFile(join(directory, "options.json"), JSON.stringify({ reminder_token: token }));
     server = await startServer(directory, { SUPERVISOR_ONLY: "1" });
-    for (const path of ["/api/pond-profile", "/api/pond-profile/context", "/api/home-assistant/entities"]) {
+    for (const path of ["/api/pond-profile", "/api/pond-profile/context", "/api/home-assistant/entities", "/api/analysis/status"]) {
       await server.request(path, "GET", undefined, 403);
     }
     await server.request("/api/pond-profile", "PUT", { revision: 0, profile: {} }, 403);
@@ -229,5 +229,36 @@ test("profile and HA entity APIs remain behind Ingress; reminder endpoint stays 
   } finally {
     await server?.stop();
     await clean(directory);
+  }
+});
+
+test("water analysis API schedules backdated tests, ignores invalid saves, cancels empty batches and supports long report events", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pond-analysis-api-"));
+  let server;
+  try {
+    server = await startServer(directory);
+    assert.equal((await server.request("/api/analysis/status")).pending, null);
+    const before = Date.now();
+    const data = { kind: "test", parameter: "ph", value: 7.3, occurred: "2025-01-01T10:00:00Z" };
+    const { id } = await server.request("/api/entries", "POST", data, 201);
+    const first = (await server.request("/api/analysis/status")).pending;
+    assert.ok(first.due >= before + 7200000 && first.due <= Date.now() + 7200000);
+    assert.equal(first.state, "waiting");
+    await server.request(`/api/entries/${id}`, "PUT", { ...data, value: -1 }, 400);
+    assert.deepEqual((await server.request("/api/analysis/status")).pending, first);
+    await server.request(`/api/entries/${id}`, "PUT", { ...data, value: 7.4 });
+    const changed = (await server.request("/api/analysis/status")).pending;
+    assert.equal(changed.id, first.id); assert.ok(changed.due >= first.due);
+    await server.request(`/api/analysis/${first.id}/retry`, "POST", {}, 409);
+    const removed = await fetch(server.url + `/api/entries/${id}`, { method: "DELETE" });
+    assert.equal(removed.status, 204);
+    assert.equal((await server.request("/api/analysis/status")).pending, null);
+    const report = { kind: "event", title: "Analiza wody", description: "Długi polski raport. ".repeat(300).trim(), tags: ["analiza"], occurred: new Date().toISOString() };
+    const { id: reportId } = await server.request("/api/entries", "POST", report, 201);
+    assert.equal((await server.request("/api/journal")).entries.find(entry => entry.id === reportId).description, report.description);
+    await server.request(`/api/analysis/reports/${reportId}/context`, "GET", undefined, 404);
+    for (const path of ["/analysis-view.mjs", "/entry-links.mjs"]) assert.equal((await fetch(server.url + path)).status, 200);
+  } finally {
+    await server?.stop(); await clean(directory);
   }
 });

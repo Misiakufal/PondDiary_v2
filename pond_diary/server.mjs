@@ -7,13 +7,17 @@ import { parameters } from "./public/parameters.mjs";
 import { maxPhotoBytes } from "./public/photo-upload.mjs";
 import { emptyProfile, validateProfile } from "./pond-profile.mjs";
 import { createHomeAssistantClient, pondReadings } from "./home-assistant.mjs";
+import { createAnalysisStore } from "./analysis-store.mjs";
+import { createAnalysisWorker } from "./analysis-worker.mjs";
+import { defaultAnalysisModel } from "./analysis.mjs";
 
 const homeAssistant = createHomeAssistantClient();
 
 const directory = resolve(process.env.DATA_DIR || ".pond-data");
 mkdirSync(directory, { recursive: true });
 const optionsPath = join(directory, "options.json");
-const reminderToken = existsSync(optionsPath) ? JSON.parse(readFileSync(optionsPath, "utf8")).reminder_token : undefined;
+const options = existsSync(optionsPath) ? JSON.parse(readFileSync(optionsPath, "utf8")) : {};
+const reminderToken = options.reminder_token;
 const tokenHash = token => createHash("sha256").update(token).digest();
 const reminderTokenHash = typeof reminderToken === "string" && reminderToken.length >= 32
   ? tokenHash(reminderToken) : null;
@@ -32,12 +36,32 @@ db.exec(`
     revision INTEGER NOT NULL, updated TEXT NOT NULL
   );
 `);
+const analysisStore = createAnalysisStore(db);
 
 const profileById = db.prepare("SELECT payload, revision, updated FROM pond_profile WHERE id = 1");
 function getProfile() {
   const stored = profileById.get();
   return stored ? { profile: JSON.parse(stored.payload), revision: stored.revision, updatedAt: stored.updated }
     : { profile: emptyProfile(), revision: 0, updatedAt: null };
+}
+
+async function getPondContext() {
+  const saved = getProfile();
+  const [source, timeZone] = await Promise.all([homeAssistant.entities(), homeAssistant.timeZone()]);
+  return { ...saved, timeZone, observedAt: source.observedAt, homeAssistant: { available: source.available, error: source.error }, readings: pondReadings(saved.profile, source) };
+}
+
+const analysisWorker = createAnalysisWorker({
+  store: analysisStore, ha: homeAssistant, context: getPondContext,
+  enabled: options.analysis_enabled !== false, model: options.analysis_model || defaultAnalysisModel,
+  notifyService: (options.analysis_notify_service || "notify.all_devices").toLowerCase(),
+  panelPath: options.analysis_panel_path || "/app/8ba7367a_pond_diary"
+});
+
+function atomic(change) {
+  db.exec("BEGIN IMMEDIATE");
+  try { const result = change(); db.exec("COMMIT"); return result; }
+  catch (error) { db.exec("ROLLBACK"); throw error; }
 }
 
 function saveProfile(data) {
@@ -70,6 +94,8 @@ const assets = new Map([
   ["/photo-upload.mjs", ["photo-upload.mjs", "text/javascript; charset=utf-8"]],
   ["/profile-view.mjs", ["profile-view.mjs", "text/javascript; charset=utf-8"]],
   ["/pond-readings.mjs", ["pond-readings.mjs", "text/javascript; charset=utf-8"]],
+  ["/analysis-view.mjs", ["analysis-view.mjs", "text/javascript; charset=utf-8"]],
+  ["/entry-links.mjs", ["entry-links.mjs", "text/javascript; charset=utf-8"]],
   ["/parameters.mjs", ["parameters.mjs", "text/javascript; charset=utf-8"]]
 ]);
 
@@ -166,7 +192,8 @@ function saveEntry(data, id) {
       const tags = [...new Set(hashtags.map(tag => field(tag, "hashtag", 32, true)))];
       if (tags.some(tag => !/^[\p{L}\p{M}\p{N}_-]+$/u.test(tag))) invalid("Use letters, numbers, underscores, or hyphens in hashtags.");
       payload = {
-        title: field(data.title, "title", 120, true), description: field(data.description ?? "", "description", 2000), tags
+        title: field(data.title, "title", 120, true), description: field(data.description ?? "", "description", kind === "event" ? 40000 : 2000), tags,
+        ...(previous && JSON.parse(previous.payload).analysis ? { analysis: JSON.parse(previous.payload).analysis } : {})
       };
       break;
     }
@@ -174,10 +201,13 @@ function saveEntry(data, id) {
       invalid("Choose an entry type.");
   }
   id ||= randomUUID();
-  db.prepare(`
+  atomic(() => {
+    db.prepare(`
     INSERT INTO entries (id, kind, occurred, payload, image, created) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET occurred=excluded.occurred, payload=excluded.payload, image=excluded.image
   `).run(id, kind, occurred, JSON.stringify(payload), attachment, new Date().toISOString());
+    if (kind === "test") analysisStore.changed(id, { isNew: !previous });
+  });
   return { id };
 }
 
@@ -247,9 +277,29 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === "/api/pond-profile/context") {
       if (method !== "GET") throw new RequestError(405, "Method not allowed.");
-      const saved = getProfile();
-      const source = await homeAssistant.entities();
-      json(response, 200, { ...saved, observedAt: source.observedAt, homeAssistant: { available: source.available, error: source.error }, readings: pondReadings(saved.profile, source) });
+      json(response, 200, await getPondContext());
+      return;
+    }
+    if (url.pathname === "/api/analysis/status") {
+      if (method !== "GET") throw new RequestError(405, "Method not allowed.");
+      json(response, 200, analysisWorker.status());
+      return;
+    }
+    const reportContext = /^\/api\/analysis\/reports\/([a-f0-9-]{36})\/context$/.exec(url.pathname);
+    if (reportContext) {
+      if (method !== "GET") throw new RequestError(405, "Method not allowed.");
+      const snapshot = analysisStore.reportContext(reportContext[1]);
+      if (!snapshot || !entryById.get(reportContext[1])) throw new RequestError(404, "Analysis context no longer exists.");
+      json(response, 200, snapshot);
+      return;
+    }
+    const retryAnalysis = /^\/api\/analysis\/([a-f0-9-]{36})\/retry$/.exec(url.pathname);
+    if (retryAnalysis) {
+      if (method !== "POST") throw new RequestError(405, "Method not allowed.");
+      if (options.analysis_enabled === false) invalid("Enable water analysis in the add-on configuration first.");
+      if (!analysisStore.retry(retryAnalysis[1])) throw new RequestError(409, "This analysis is not waiting for a retry.");
+      json(response, 200, { queued: true });
+      void analysisWorker.tick();
       return;
     }
     const route = /^\/api\/(entries|products)(?:\/([a-f0-9-]{36})(\/image)?)?$/.exec(url.pathname);
@@ -272,7 +322,11 @@ const server = createServer(async (request, response) => {
     }
     if (!attachment && method === "DELETE" && id) {
       const statement = isEntry ? "DELETE FROM entries WHERE id = ?" : "DELETE FROM products WHERE id = ?";
-      if (!db.prepare(statement).run(id).changes) throw new RequestError(404, "Record no longer exists.");
+      atomic(() => {
+        const previous = isEntry && entryById.get(id);
+        if (!db.prepare(statement).run(id).changes) throw new RequestError(404, "Record no longer exists.");
+        if (previous?.kind === "test") analysisStore.changed(id, { deleted: true });
+      });
       response.writeHead(204).end();
       return;
     }
@@ -287,4 +341,7 @@ const server = createServer(async (request, response) => {
 server.listen(Number(process.env.PORT ?? 8099), process.env.HOST || "127.0.0.1", () => {
   const { address, port } = server.address();
   console.log(`Pond Diary listening on http://${address}:${port}`);
+  void analysisWorker.tick();
 });
+
+setInterval(() => { void analysisWorker.tick(); }, 30000).unref();

@@ -1,5 +1,5 @@
 name: Pond Diary
-version: "1.0.8"
+version: "1.0.9"
 slug: pond_diary
 description: Log pond water tests, treatments, events, and photos.
 url: https://github.com/Misiakufal/PondDiary_v2
@@ -12,9 +12,18 @@ ingress: true
 ingress_port: 8099
 ingress_stream: true
 homeassistant_api: true
+homeassistant: 2026.12.0
 panel_icon: mdi:waves
 panel_title: Pond Diary
 options:
   reminder_token: ""
+  analysis_enabled: true
+  analysis_model: gpt-5.4-mini
+  analysis_notify_service: notify.all_devices
+  analysis_panel_path: /app/8ba7367a_pond_diary
 schema:
   reminder_token: password?
+  analysis_enabled: bool
+  analysis_model: str
+  analysis_notify_service: str
+  analysis_panel_path: str

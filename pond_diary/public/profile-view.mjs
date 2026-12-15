@@ -90,7 +90,7 @@ export function mountPondProfile(root, { api, formatDate, onSaved }) {
     const p = saved.profile;
     dirty = false;
     root.innerHTML = `<form id="pond-profile-form" class="profile-form">
-      <p class="help">Save the details you know. Leave other fields blank. This profile will provide context for future water analysis.</p>
+      <p class="help">Save the details you know. Leave other fields blank. This profile provides context for automatic water analysis.</p>
       <div class="profile-grid">
         <fieldset class="profile-section"><legend>Pond</legend>
           ${numberField("volumeLitres", "Pond volume (L)", p.volumeLitres, "0.01")}

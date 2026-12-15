@@ -1,0 +1,95 @@
+# Copy into your Home Assistant packages directory, then check configuration
+# and restart HA. Keep openai_project_key in secrets.yaml as the raw API key.
+rest_command:
+  pond_diary_openai_create:
+    url: https://api.openai.com/v1/responses
+    method: POST
+    timeout: 30
+    headers:
+      Authorization: "Bearer {{ pond_diary_key }}"
+      X-Client-Request-Id: "{{ request_id }}"
+    content_type: application/json
+    payload: "{{ request | to_json }}"
+  pond_diary_openai_get:
+    url: "https://api.openai.com/v1/responses/{{ response_id }}"
+    method: GET
+    timeout: 30
+    headers:
+      Authorization: "Bearer {{ pond_diary_key }}"
+  pond_diary_openai_cancel:
+    url: "https://api.openai.com/v1/responses/{{ response_id }}/cancel"
+    method: POST
+    timeout: 30
+    headers:
+      Authorization: "Bearer {{ pond_diary_key }}"
+
+script:
+  pond_diary_openai_bridge:
+    alias: Pond Diary OpenAI bridge
+    description: Secret-backed OpenAI access for the Pond Diary analysis worker.
+    mode: queued
+    max: 5
+    trace:
+      stored_traces: 0
+    fields:
+      operation:
+        required: true
+        selector:
+          select:
+            options: [health, create, get, cancel]
+      request:
+        selector:
+          object:
+      request_id:
+        selector:
+          text:
+      response_id:
+        selector:
+          text:
+    sequence:
+      - if: "{{ operation == 'health' }}"
+        then:
+          - variables:
+              bridge_reply:
+                status: 200
+                body:
+                  bridge_version: 1
+          - stop: Bridge is ready
+            response_variable: bridge_reply
+      - variables:
+          pond_diary_key: !secret openai_project_key
+      - choose:
+          - conditions: >-
+              {{ operation == 'create' and request is mapping
+                 and request.background | default(false) == true
+                 and request_id is string }}
+            sequence:
+              - action: rest_command.pond_diary_openai_create
+                data:
+                  pond_diary_key: "{{ pond_diary_key }}"
+                  request: "{{ request }}"
+                  request_id: "{{ request_id }}"
+                response_variable: openai_http
+          - conditions: >-
+              {{ operation in ['get', 'cancel'] and response_id is string
+                 and response_id | regex_match('^resp_[a-zA-Z0-9_-]{1,200}$') }}
+            sequence:
+              - action: "{{ 'rest_command.pond_diary_openai_get' if operation == 'get' else 'rest_command.pond_diary_openai_cancel' }}"
+                data:
+                  pond_diary_key: "{{ pond_diary_key }}"
+                  response_id: "{{ response_id }}"
+                response_variable: openai_http
+        default:
+          - variables:
+              bridge_reply:
+                status: 400
+                body:
+                  error: Invalid Pond Diary bridge request
+          - stop: Invalid bridge request
+            response_variable: bridge_reply
+      # Return only the status and response body. The API key and HTTP headers
+      # are never returned to Pond Diary. Script traces are disabled above.
+      - variables:
+          bridge_reply: "{{ {'status': openai_http.status, 'body': openai_http.content} }}"
+      - stop: OpenAI response received
+        response_variable: bridge_reply

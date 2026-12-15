@@ -1,0 +1,7 @@
+configuration:
+  analysis_prompt:
+    name: Prompt analizy wody
+    description: >-
+      Pełne instrukcje wysyłane do OpenAI. Do edycji wielu wierszy wybierz Edytuj w YAML.
+      Pozostaw puste, aby użyć wbudowanego polskiego promptu. Maksymalnie 20 000 znaków.
+      Zapisz i uruchom ponownie Pond Diary, aby zastosować zmiany.

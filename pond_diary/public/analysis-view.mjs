@@ -1,5 +1,3 @@
-import { parameters } from "./parameters.mjs";
-
 const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[character]);
@@ -40,32 +38,4 @@ export function mountAnalysisStatus(root, { api, formatDate, onOpen, onReport })
   });
   setInterval(() => { if (!document.hidden) void refresh(); }, 30000);
   void refresh();
-}
-
-export function contextMarkup(snapshot, formatDate) {
-  const p = snapshot.pondContext.profile;
-  const known = value => value === null || value === undefined || value === "" ? "Nie podano" : String(value);
-  const installed = value => value === null ? "Nie podano" : value ? "Tak" : "Nie";
-  const line = (label, value) => `<p><strong>${label}:</strong> ${escape(known(value))}</p>`;
-  const readingLabels = { temperature: "Temperatura", filtration: "Filtracja", aeration: "Napowietrzanie", uv: "UV" };
-  const states = { not_configured: "Brak przypisanej encji", not_found: "Nie znaleziono encji", unavailable: "Niedostępna", unknown: "Stan nieznany", invalid: "Nieprawidłowy odczyt", connection_error: "Brak połączenia z HA" };
-  return `<div class="analysis-context" lang="pl">
-    ${line("Dane zebrano", formatDate(snapshot.capturedAt))}
-    <h3>Profil stawu</h3>
-    ${line("Objętość", p.volumeLitres === null ? null : `${p.volumeLitres} L${p.volumeEstimated ? " (szacunkowa)" : ""}`)}
-    ${line("Ryby", p.fish.map(fish => [fish.species, fish.count === null ? null : `${fish.count} szt.`, fish.size].filter(Boolean).join(" · ")).join("; "))}
-    ${line("Filtracja", p.filtration.details)}${line("Przepływ pompy", p.filtration.pumpFlowLitresPerHour === null ? null : `${p.filtration.pumpFlowLitresPerHour} L/h`)}
-    ${line("Zainstalowane UV", installed(p.uv.installed))}${line("Moc UV", p.uv.wattage === null ? null : `${p.uv.wattage} W`)}
-    ${line("Zainstalowane napowietrzanie", installed(p.aeration.installed))}${line("Harmonogram napowietrzania", p.aeration.schedule)}${line("Dodatkowe informacje", p.notes)}
-    <h3>Odczyty Home Assistant</h3>
-    ${Object.entries(snapshot.pondContext.readings).map(([role, reading]) => line(readingLabels[role], [reading.status === "ok"
-      ? role === "temperature" ? `${reading.value} ${reading.unit}` : reading.value ? "Włączone" : "Wyłączone" : states[reading.status],
-      reading.entityId, reading.lastReported ? `Raportowano: ${formatDate(reading.lastReported)}` : reading.lastUpdated ? `Aktualizacja: ${formatDate(reading.lastUpdated)}` : null].filter(Boolean).join(" · "))).join("")}
-    <h3>Wyniki badań</h3>
-    ${snapshot.waterTests.map(test => line(`${parameters[test.parameter].label} · ${test.value}${test.unit ? ` ${test.unit}` : ""}`,
-      `Pomiar: ${formatDate(test.measuredAt)} · Zapis: ${formatDate(test.lastSavedAt)}${test.notes ? ` · ${test.notes}` : ""}`)).join("")}
-    <h3>Zabiegi</h3>
-    ${line("Okres", `${formatDate(snapshot.treatmentPeriod.from)} – ${formatDate(snapshot.treatmentPeriod.to)}`)}
-    ${snapshot.treatments.length ? snapshot.treatments.map(item => line(item.productName, [formatDate(item.occurred), item.dose, item.notes, item.libraryDescription].filter(Boolean).join(" · "))).join("") : "<p>Brak zapisanych zabiegów w tym okresie.</p>"}
-  </div>`;
 }

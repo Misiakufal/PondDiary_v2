@@ -1,0 +1,7 @@
+configuration:
+  analysis_prompt:
+    name: Water analysis prompt
+    description: >-
+      Complete instructions sent to OpenAI. Use Edit in YAML for multiline editing.
+      Leave blank to use the built-in Polish prompt. Maximum 20,000 characters.
+      Save and restart Pond Diary to apply changes.

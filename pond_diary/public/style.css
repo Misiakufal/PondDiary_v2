@@ -171,10 +171,6 @@ textarea { resize: vertical; }
 .analysis-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; margin-bottom: 1rem; border: 1px solid var(--line); background: #132541a6; }
 .analysis-status > div:first-child { flex: 1 1 25rem; min-width: 0; }
 .analysis-status p { overflow-wrap: anywhere; }
-.analysis-details { border-top: 1px solid var(--line); padding-top: .75rem; }
-.analysis-details summary { color: var(--accent); cursor: pointer; min-height: 44px; }
-.analysis-context { display: grid; gap: .7rem; }
-.analysis-context h3 { margin-top: .5rem; font-size: 1rem; color: var(--accent); }
 @media (pointer: coarse) {
   .trend-touch-help { display: block; }
   .trend-mouse-help { display: none; }

@@ -3,7 +3,7 @@ import { mountWaterChart, seriesColors } from "./charts.mjs";
 import { dateInput, parseEntryDate } from "./entry-dates.mjs";
 import { maxPhotoBytes, preparePhoto } from "./photo-upload.mjs";
 import { mountPondProfile } from "./profile-view.mjs";
-import { contextMarkup, mountAnalysisStatus } from "./analysis-view.mjs";
+import { mountAnalysisStatus } from "./analysis-view.mjs";
 import { watchEntryLinks } from "./entry-links.mjs";
 
 const content = document.querySelector("#content");
@@ -269,21 +269,9 @@ function showEntry(entry) {
     ${entry.hasImage ? `<img class="detail-image" src="${imageUrl("entries", id)}" alt="${kind === "photo" ? escape(entry.title) : "Entry attachment"}">` : ""}
     ${notes ? `<p${entry.analysis ? ' lang="pl"' : ""}>${escape(notes)}</p>` : ""}
     ${entry.tags?.length ? `<p>${tagList(entry.tags)}</p>` : ""}
-    ${entry.analysis ? `<p class="help">Analiza wygenerowana przez OpenAI · ${escape(entry.analysis.model)} · ${formatDate(entry.analysis.generatedAt)}</p>
-      <details class="analysis-details"><summary>Dane wykorzystane do analizy</summary><div data-analysis-context></div></details>` : ""}
+    ${entry.analysis ? `<p class="help">Analiza wygenerowana przez OpenAI · ${escape(entry.analysis.model)} · ${formatDate(entry.analysis.generatedAt)}</p>` : ""}
     <div class="actions"><button type="button" data-action="edit-entry" data-id="${id}">Edit entry</button>
       <button type="button" class="danger" data-action="delete-entry" data-id="${id}">Remove entry</button></div></div>`);
-  if (entry.analysis) {
-    const details = entryDialog.querySelector(".analysis-details");
-    details.addEventListener("toggle", async () => {
-      if (!details.open || details.dataset.loaded) return;
-      details.dataset.loaded = "true";
-      const holder = details.querySelector("[data-analysis-context]");
-      holder.textContent = "Ładowanie danych…";
-      try { holder.innerHTML = contextMarkup(await api(`analysis/reports/${id}/context`), formatDate); }
-      catch { holder.textContent = "Nie udało się wczytać danych. Zamknij i otwórz tę sekcję, aby spróbować ponownie."; delete details.dataset.loaded; }
-    });
-  }
 }
 
 async function openEntryById(id, reload = true) {

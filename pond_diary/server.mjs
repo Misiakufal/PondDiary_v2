@@ -54,6 +54,7 @@ async function getPondContext() {
 const analysisWorker = createAnalysisWorker({
   store: analysisStore, ha: homeAssistant, context: getPondContext,
   enabled: options.analysis_enabled !== false, model: options.analysis_model || defaultAnalysisModel,
+  prompt: options.analysis_prompt,
   notifyService: (options.analysis_notify_service || "notify.all_devices").toLowerCase(),
   panelPath: options.analysis_panel_path || "/app/8ba7367a_pond_diary"
 });

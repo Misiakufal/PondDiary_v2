@@ -1,7 +1,7 @@
 import { analysisLink, analysisRequest, defaultAnalysisModel, parseAnalysis, responseIdPattern } from "./analysis.mjs";
 
 export function createAnalysisWorker({ store, ha, context, clock = Date.now, enabled = true,
-  model = defaultAnalysisModel, notifyService = "notify.all_devices", panelPath = "/app/8ba7367a_pond_diary" }) {
+  model = defaultAnalysisModel, prompt, notifyService = "notify.all_devices", panelPath = "/app/8ba7367a_pond_diary" }) {
   let busy = false;
   let bridgeReady = null;
   let lastCheck = -Infinity;
@@ -56,7 +56,7 @@ export function createAnalysisWorker({ store, ha, context, clock = Date.now, ena
       snapshot = job.snapshot ?? store.snapshot(job, await context());
       if (!store.current(job)) return;
       if (!snapshot.waterTests.length) throw new Error("This batch no longer contains any water results.");
-      request = analysisRequest(snapshot, model);
+      request = analysisRequest(snapshot, model, prompt);
     } catch (error) {
       store.failed(job, error.message);
       return;

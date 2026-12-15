@@ -28,7 +28,7 @@ Version 1.0.9 adds automatic analysis using OpenAI. It requires Home Assistant 2
 
 1. Copy [pond_diary_analysis.yaml](home_assistant/pond_diary_analysis.yaml) into the Home Assistant `packages` directory, alongside the reminder package if you use it. It reads your existing `openai_project_key` secret. That secret should contain the raw OpenAI API key, without a `Bearer ` prefix. Keep the key in HA's `secrets.yaml`.
 2. If packages are new to your HA configuration, add `packages: !include_dir_named packages` under the existing `homeassistant:` section. Check the HA configuration and restart **Home Assistant Core** once to load the new REST commands and script.
-3. Update Pond Diary to 1.0.9. Its add-on configuration defaults are:
+3. Update Pond Diary to 1.0.10 or later. Its analysis settings include:
 
    ```yaml
    analysis_enabled: true
@@ -41,6 +41,14 @@ Version 1.0.9 adds automatic analysis using OpenAI. It requires Home Assistant 2
 
 4. Configure and save **Pond profile**, including the temperature and equipment entity mappings. Save new water readings as usual. The **Water analysis** status panel shows the deadline, generation progress, setup issues, and retry buttons if needed.
 
+### Configurable analysis prompt
+
+From version 1.0.10, **Settings → Apps → Pond Diary → Configuration** also includes `analysis_prompt`, prefilled with the complete Polish prompt. For multiline editing, open the configuration menu and choose **Edit in YAML**. Keep the other settings and edit the text under `analysis_prompt: |-`, indented beneath that key. Save and restart **Pond Diary** to apply it; no HA Core restart is needed. The add-on reads options at startup, as described in the [Home Assistant options guide](https://contributors.home-assistant.io/apps/guides/options/).
+
+The configured prompt replaces the built-in instructions in full and is sent verbatim as one OpenAI `instructions` string, without hidden additions. Pond context and test data are supplied separately as text-only JSON; photos are never included. Keep instructions to write in Polish and return the report fields defined by the app's fixed JSON schema: `language` (`pl`), `summary`, `parameters` (objects with `parameter` and `assessment`), `treatments`, `equipment`, `recommendations`, and `missing_information`. Customising the prompt changes the instructions; it does not change that schema or the app's Polish-output validation. The maximum prompt length is 20,000 characters. Setting `analysis_prompt: ""` (or whitespace only) restores the built-in default; older installations without this option also use the default.
+
+Changes apply to new OpenAI submissions after the add-on restarts, including a pending batch that has not been submitted yet. A response already submitted to OpenAI keeps its original prompt when polling resumes. Existing reports, test results, dates, attachments, and the two-hour scheduling rules are not modified by a prompt change.
+
 The key is resolved inside Home Assistant and is never sent back to Pond Diary, stored in its database, or exposed to the browser. The bridge returns only the OpenAI HTTP status and response body. Its script traces are disabled. The bridge makes HTTPS requests to the fixed OpenAI Responses API endpoint; no equipment actions are performed by the analysis. OpenAI API usage is billed to the project associated with your key. The default [GPT-5.4 mini model](https://developers.openai.com/api/docs/models/gpt-5.4-mini) supports Responses and structured output; the model can be changed in the add-on configuration.
 
 ### Timing and contents
@@ -49,7 +57,7 @@ Every newly saved water result joins the pending batch and sets its deadline to 
 
 At the deadline, Pond Diary freezes a snapshot containing every result in the pending batch, including repeated parameters, original measurement dates, entry/save times, units and notes; the saved pond profile; current HA temperature and filtration/aerator/UV readings with their timestamps and availability; and treatment entries from the preceding calendar month up to the snapshot time. Month ends are clamped, for example March 31 back to February 28 or 29. Treatment names and doses come from the entries; any product description is labelled as the library description at snapshot time. Entry photos are not sent to OpenAI. Missing readings remain unknown. The prompt requires Polish, distinguishes historical tests from current HA conditions, and treats user notes as data.
 
-The report is saved as a normal **Event** titled **Analiza wody — …**, tagged **#analiza**. Its expandable **Dane wykorzystane do analizy** section shows the frozen source data; later profile or treatment edits do not change that snapshot. Events support descriptions up to 40,000 characters for reports.
+The report is saved as a normal **Event** titled **Analiza wody — …**, tagged **#analiza**. From version 1.0.10, reports focus on findings, significant risks, recommendations, and information genuinely needed for assessment. The pond profile and readings still inform the analysis, while the report omits a recap of the pond characteristics, raw input tables, routine equipment status lists, and the **Dane wykorzystane do analizy** section. Parameters are discussed only when they warrant a meaningful comment, and empty sections are omitted. Frozen source snapshots remain stored internally; later profile or treatment edits do not change them. Events support descriptions up to 40,000 characters for reports.
 
 Only after the event is saved does Pond Diary call the configured HA notification action. The message includes both Android `clickAction` and iOS `url`, using a stable authenticated app route such as `/app/8ba7367a_pond_diary/entry/<entry-id>`. Tapping opens that report, including on mobile; HA remote access must already work for use away from home. A deleted report shows an unavailable-entry message. See the [Companion notification link documentation](https://companion.home-assistant.io/docs/notifications/notifications-basic/#opening-a-url).
 

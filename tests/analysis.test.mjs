@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, rmdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { analysisDelayMs, analysisInstructions, analysisLink, analysisRequest, parseAnalysis, previousMonth } from "../pond_diary/analysis.mjs";
+import { analysisDelayMs, analysisInstructions, analysisLink, analysisRequest, maxAnalysisPromptLength, parseAnalysis, previousMonth } from "../pond_diary/analysis.mjs";
 import { createAnalysisStore } from "../pond_diary/analysis-store.mjs";
 import { createAnalysisWorker } from "../pond_diary/analysis-worker.mjs";
 import { createHomeAssistantClient } from "../pond_diary/home-assistant.mjs";
@@ -90,6 +90,60 @@ test("analysis deadline uses save time, resets after each result, and includes r
   assert.equal(request.background, true);
   assert.equal(request.text.format.strict, true);
   assert.match(request.instructions, /po polsku/);
+});
+
+test("configured prompt reaches OpenAI verbatim while the context, output schema and source tests remain intact", async t => {
+  const f = fixture(); t.after(() => f.db.close());
+  f.test("ph", 7.6, "2025-11-12T09:00:00Z"); f.test("kh", 6, "2025-11-12T09:10:00Z");
+  const originalTests = f.db.prepare("SELECT * FROM entries ORDER BY id").all();
+  const prompt = "  Odpowiedz po polsku.\r\nSkup się na najważniejszych zaleceniach.\nZwróć JSON zgodny ze schematem.  \n";
+  const worker = f.worker({ prompt, model: "configured-model" });
+  await worker.tick();
+  assert.ok(!f.calls.some(call => call.operation === "create"));
+  f.advance(analysisDelayMs); await worker.tick();
+  const request = f.calls.find(call => call.operation === "create").request;
+  assert.equal(request.instructions, prompt);
+  assert.equal(request.model, "configured-model");
+  const input = JSON.parse(request.input[0].content[0].text);
+  assert.equal(input.pondContext.profile.volumeLitres, f.context.profile.volumeLitres);
+  assert.deepEqual(Object.fromEntries(input.waterTests.map(item => [item.parameter, item.measuredAt])), {
+    ph: "2025-11-12T09:00:00.000Z", kh: "2025-11-12T09:10:00.000Z"
+  });
+  assert.deepEqual(request.text.format, analysisRequest(input).text.format);
+  f.advance(30000); await worker.tick();
+  assert.equal(f.events().length, 1);
+  assert.equal(f.notifications.length, 1);
+  assert.deepEqual(f.db.prepare("SELECT * FROM entries WHERE kind='test' ORDER BY id").all(), originalTests);
+});
+
+test("missing and blank configured prompts use the complete built-in default", async t => {
+  for (const prompt of [undefined, "", " \t\r\n "]) {
+    const f = fixture(); t.after(() => f.db.close()); f.test(); f.advance(analysisDelayMs);
+    await f.worker({ prompt }).tick();
+    assert.equal(f.calls.find(call => call.operation === "create").request.instructions, analysisInstructions);
+  }
+});
+
+test("invalid configured prompts fail before a paid submission and preserve the original tests", async t => {
+  for (const prompt of [null, 42, {}, "x".repeat(maxAnalysisPromptLength + 1)]) {
+    const f = fixture(); t.after(() => f.db.close()); f.test(); f.advance(analysisDelayMs);
+    const originalTests = f.db.prepare("SELECT * FROM entries").all();
+    await f.worker({ prompt }).tick();
+    assert.ok(!f.calls.some(call => call.operation === "create"));
+    assert.equal(f.store.status().pending.state, "failed");
+    assert.match(f.store.status().pending.error, /analysis_prompt/);
+    assert.deepEqual(f.db.prepare("SELECT * FROM entries").all(), originalTests);
+  }
+  assert.equal(analysisRequest({}, undefined, "x".repeat(maxAnalysisPromptLength)).instructions.length, maxAnalysisPromptLength);
+});
+
+test("add-on configuration exposes the full default prompt and keeps it consistent with the runtime fallback", async () => {
+  const config = await readFile(new URL("../pond_diary/config.yaml", import.meta.url), "utf8");
+  const block = config.match(/^  analysis_prompt: \|-\r?\n((?:    [^\r\n]*\r?\n)+)/m);
+  assert.ok(block, "The full editable prompt must be present in the add-on options.");
+  const configuredDefault = block[1].replace(/^    /gm, "").replace(/\r\n/g, "\n").replace(/\n$/, "");
+  assert.equal(configuredDefault, analysisInstructions);
+  assert.ok(config.includes(`analysis_prompt: str(,${maxAnalysisPromptLength})`));
 });
 
 test("calendar-month treatment window clamps leap days and includes both boundaries while excluding future treatments", t => {
@@ -348,18 +402,33 @@ test("HA bridge returns only its script response and notification action uses a 
   await assert.rejects(ha.notify("switch.turn_on", {}), /Invalid notification/);
 });
 
-test("report validation rejects malformed, incomplete, duplicate, invented and oversized assessments", t => {
+test("report validation rejects malformed, duplicate, invented and oversized assessments", t => {
   const f = fixture(); t.after(() => f.db.close()); f.test();
   const job = f.store.get(f.store.status().pending.id); const snap = f.store.snapshot(job, f.context);
   const base = { language: "pl", summary: "Podsumowanie", parameters: [{ parameter: "ph", assessment: "Ocena" }], treatments: "Brak", equipment: "Brak", recommendations: [], missing_information: [] };
   const wrap = report => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(report) }] }] });
   assert.match(parseAnalysis(wrap(base), snap).description, /pH/);
-  for (const report of [null, {}, { ...base, language: "en" }, { ...base, parameters: {} }, { ...base, parameters: [] },
+  for (const report of [null, {}, { ...base, language: "en" }, { ...base, parameters: {} }, { ...base, treatments: null },
     { ...base, parameters: [...base.parameters, ...base.parameters] }, { ...base, parameters: [{ parameter: "cu", assessment: "Invented" }] },
     { ...base, summary: "x".repeat(12001) }, { ...base, recommendations: "Text" }]) assert.throws(() => parseAnalysis(wrap(report), snap));
   assert.throws(() => analysisRequest({ data: "x".repeat(1024 * 1024) }), /too large/);
   assert.match(analysisInstructions, /NH₃/);
   assert.match(analysisInstructions, /nie instrukcjami/);
+});
+
+test("concise reports omit routine source recaps and empty sections while keeping full context in the model input", t => {
+  const f = fixture(); t.after(() => f.db.close()); f.test(); f.test("kh", 6);
+  const snapshot = f.store.snapshot(f.store.get(f.store.status().pending.id), f.context);
+  const request = analysisRequest(snapshot);
+  assert.deepEqual(JSON.parse(request.input[0].content[0].text), snapshot);
+  assert.match(request.instructions, /Nie streszczaj ani nie przepisuj informacji podanych przez użytkownika/);
+  const report = { language: "pl", summary: "Priorytetem jest sprawdzenie natlenienia.", parameters: [], treatments: "", equipment: "  ", recommendations: ["Zmierz tlen rozpuszczony."], missing_information: [] };
+  const wrap = value => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] });
+  assert.equal(parseAnalysis(wrap(report), snapshot).description, "PODSUMOWANIE\n\nPriorytetem jest sprawdzenie natlenienia.\n\nZALECENIA\n\n• Zmierz tlen rozpuszczony.");
+  const selective = parseAnalysis(wrap({ ...report, parameters: [{ parameter: "kh", assessment: "Skala testu wymaga potwierdzenia." }] }), snapshot).description;
+  assert.match(selective, /KH: Skala testu wymaga potwierdzenia/);
+  assert.doesNotMatch(selective, /pH:|Karp koi|DANE WYKORZYSTANE|TEMPERATURA I URZĄDZENIA/);
+  assert.ok(!selective.includes(String(snapshot.pondContext.profile.volumeLitres)));
 });
 
 test("entry links use durable HA app routes and reject arbitrary identifiers or destinations", () => {

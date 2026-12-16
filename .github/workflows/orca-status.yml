@@ -1,0 +1,56 @@
+name: Mark Orca issues in progress
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  issues: write
+
+jobs:
+  mark-in-progress:
+    if: >-
+      github.event.label.name == 'codex:working' &&
+      github.event.issue.state == 'open' &&
+      github.event.sender.login == vars.ORCA_OWNER &&
+      github.event.issue.user.login == vars.ORCA_OWNER &&
+      contains(github.event.issue.assignees.*.login, vars.ORCA_OWNER)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Advance the issue when Orca starts work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          OWNER: ${{ vars.ORCA_OWNER }}
+        run: |
+          node --input-type=module <<'NODE'
+          const env = process.env;
+          const url = env.GITHUB_API_URL + '/repos/' + env.GITHUB_REPOSITORY + '/issues/' + env.ISSUE_NUMBER;
+          async function request(method, body) {
+            const response = await fetch(url, {
+              method, redirect: 'error', signal: AbortSignal.timeout(15000),
+              headers: {
+                Authorization: 'Bearer ' + env.GH_TOKEN,
+                'X-GitHub-Api-Version': '2026-03-10',
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify(body)
+            });
+            if (!response.ok) throw Error(method + ' issue returned HTTP ' + response.status);
+            return response.json();
+          }
+
+          // A delayed label event must not reopen an issue or move it back from review.
+          const issue = await request('GET');
+          const mine = user => user.login.toLowerCase() === env.OWNER.toLowerCase();
+          if (issue.state === 'open' && !issue.pull_request && mine(issue.user) &&
+              issue.assignees.some(mine) && issue.labels.some(l => l.name === 'codex:working') &&
+              (!issue.status || ['Backlog', 'Todo'].includes(issue.status.name))) {
+            const updated = await request('PATCH', { status: 'In progress' });
+            if (updated.status?.name !== 'In progress') throw Error('GitHub did not apply In progress');
+            console.log('Issue #' + env.ISSUE_NUMBER + ' moved to In progress.');
+          } else {
+            console.log('No status change needed.');
+          }
+          NODE

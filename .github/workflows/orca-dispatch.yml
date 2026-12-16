@@ -33,7 +33,7 @@ jobs:
         run: |
           node --input-type=module <<'ORCA_NODE'
           import { readFileSync } from 'node:fs';
-          import { createHmac } from 'node:crypto';
+          import { createHmac, randomUUID } from 'node:crypto';
 
           const env = process.env;
           const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
@@ -98,7 +98,12 @@ jobs:
             try {
               response = await fetch(env.HOOK, {
                 method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
-                headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=' + signature },
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-GitHub-Event': env.GITHUB_EVENT_NAME,
+                  'X-GitHub-Delivery': randomUUID(),
+                  'X-Hub-Signature-256': 'sha256=' + signature
+                },
                 body: payload
               });
             } catch {

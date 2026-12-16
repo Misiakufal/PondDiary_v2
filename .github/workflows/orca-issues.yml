@@ -1,0 +1,29 @@
+name: Send my issues to Orca
+
+on:
+  issues:
+    types: [opened, assigned]
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  dispatch:
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.issue.state == 'open' &&
+      github.event.sender.login == vars.ORCA_OWNER &&
+      github.event.issue.user.login == vars.ORCA_OWNER &&
+      contains(github.event.issue.assignees.*.login, vars.ORCA_OWNER) &&
+      (github.event.action != 'assigned' || github.event.assignee.login == vars.ORCA_OWNER) &&
+      (github.event_name != 'issue_comment' ||
+        (contains(github.event.issue.labels.*.name, 'codex:needs-input') &&
+         startsWith(github.event.comment.body, '/answer ')))
+    uses: ./.github/workflows/orca-dispatch.yml
+    with:
+      owner: ${{ vars.ORCA_OWNER }}
+    secrets:
+      ORCA_WEBHOOK_URL: ${{ secrets.ORCA_WEBHOOK_URL }}
+      ORCA_SIGNING_SECRET: ${{ secrets.ORCA_SIGNING_SECRET }}

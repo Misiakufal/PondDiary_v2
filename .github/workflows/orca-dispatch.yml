@@ -1,0 +1,112 @@
+name: Reusable Orca issue dispatcher
+
+on:
+  workflow_call:
+    inputs:
+      owner:
+        required: true
+        type: string
+    secrets:
+      ORCA_WEBHOOK_URL:
+        required: true
+      ORCA_SIGNING_SECRET:
+        required: true
+
+permissions:
+  issues: write
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: orca-issue-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Validate, claim issue and send signed request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ inputs.owner }}
+          HOOK: ${{ secrets.ORCA_WEBHOOK_URL }}
+          KEY: ${{ secrets.ORCA_SIGNING_SECRET }}
+        run: |
+          node --input-type=module <<'ORCA_NODE'
+          import { readFileSync } from 'node:fs';
+          import { createHmac } from 'node:crypto';
+
+          const env = process.env;
+          const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+          const owner = env.OWNER.trim().toLowerCase();
+          const mine = user => owner && user?.type === 'User' && user.login.toLowerCase() === owner;
+          const eligible = issue => issue && !issue.pull_request && issue.state === 'open' &&
+            mine(issue.user) && issue.assignees.some(mine);
+          const answer = c => mine(c?.user) && /^\/answer +\S/.test(c.body);
+          const waiting = 'codex:needs-input';
+          const queued = 'codex:queued';
+          const has = (issue, label) => issue.labels.some(l => l.name === label);
+
+          async function main() {
+            const repo = env.GITHUB_REPOSITORY;
+            const n = event.issue?.number;
+            if (!Number.isSafeInteger(n) || !mine(event.sender) || !eligible(event.issue)) return;
+            const resume = env.GITHUB_EVENT_NAME === 'issue_comment' && event.action === 'created' &&
+              has(event.issue, waiting) && answer(event.comment);
+            const start = env.GITHUB_EVENT_NAME === 'issues' &&
+              (event.action === 'opened' || (event.action === 'assigned' && mine(event.assignee)));
+            if (!start && !resume) return;
+            if (!env.HOOK?.startsWith('https://') || !env.KEY?.trim()) {
+              throw Error('Check ORCA_WEBHOOK_URL and ORCA_SIGNING_SECRET.');
+            }
+
+            const root = env.GITHUB_API_URL + '/repos/' + repo + '/issues/';
+            async function github(path, body) {
+              const response = await fetch(root + path, {
+                method: body ? 'POST' : 'GET',
+                headers: { Authorization: 'Bearer ' + env.GH_TOKEN, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(15000)
+              });
+              if (!response.ok) throw Error('GitHub API status ' + response.status);
+              return response.json();
+            }
+
+            // Recheck after waiting for any earlier job for this issue.
+            const live = await github(n);
+            if (!eligible(live) || ['codex:working', queued, 'codex:review', 'codex:done', 'codex:failed']
+                .some(label => has(live, label)) || has(live, waiting) !== resume) {
+              console.log('Skipped. Check current issue state, assignee and labels.');
+              return;
+            }
+            if (resume) {
+              const current = await github('comments/' + event.comment.id);
+              if (!answer(current) || current.body !== event.comment.body || current.issue_url !== live.url) {
+                console.log('Answer changed. Post a fresh /answer comment.');
+                return;
+              }
+            }
+
+            const payload = JSON.stringify({
+              version: 1, repository: repo, issue_number: n, mode: resume ? 'resume' : 'start',
+              comment_id: resume ? event.comment.id : null, run_id: env.GITHUB_RUN_ID
+            });
+            const signature = createHmac('sha256', env.KEY).update(payload).digest('hex');
+            const labels = await github(n + '/labels', { labels: [queued] });
+            if (!labels.some(l => l.name === queued)) throw Error('Create the codex:queued label first.');
+
+            // Leave the claim in place on an ambiguous failure. Check Orca before retrying.
+            let response;
+            try {
+              response = await fetch(env.HOOK, {
+                method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
+                headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=' + signature },
+                body: payload
+              });
+            } catch {
+              throw Error('Delivery uncertain. Check Orca call history before clearing codex:queued.');
+            }
+            if (!response.ok) throw Error('Orca HTTP ' + response.status + '. Check hook settings and call history.');
+            console.log('Orca accepted ' + (resume ? 'resume' : 'start') + ' for #' + n);
+          }
+
+          await main();
+          ORCA_NODE
